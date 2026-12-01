@@ -256,14 +256,26 @@ const SURL='https://qehvjhfkgogiwvxzvxxi.supabase.co';
 const SKEY='sb_publishable_vuixqQ3Sn65or57gaOmQBg_ZiK0HykG';
 const sb=supabase.createClient(SURL,SKEY);
 
-function getAdminCreds(){return JSON.parse(localStorage.getItem('ardor_admin')||'{"id":"admin","pw":"admin1234"}');}
-function doAdminLogin(){
+// 관리자 계정은 Supabase admin_accounts 테이블에 저장 (admin_login / admin_change_pw 함수로 확인)
+async function doAdminLogin(){
   const id=document.getElementById('aId').value.trim();
   const pw=document.getElementById('aPw').value;
-  const c=getAdminCreds();
   const err=document.getElementById('lerr');
-  if(id===c.id&&pw===c.pw){
+  let{data:ok,error}=await sb.rpc('admin_login',{p_id:id,p_pw:pw});
+  // 예전에 이 브라우저에서 바꿔둔 비밀번호로 로그인하면 → Supabase로 옮겨서 모든 기기에 적용
+  if(!error&&ok!==true){
+    const legacy=getLegacyCreds();
+    if(legacy&&legacy.id===id&&legacy.pw===pw){ok=await syncLegacyPw(legacy);}
+  }
+  if(error){
+    err.textContent='❌ 서버 오류: '+error.message;
+    err.style.display='block';
+    return;
+  }
+  if(ok===true){
     localStorage.setItem('ardor_admin_auth','1');
+    localStorage.setItem('ardor_admin_id',id);
+    localStorage.removeItem('ardor_admin');
     document.getElementById('loginOverlay').style.display='none';
     loadAll();
   }else{
@@ -272,8 +284,25 @@ function doAdminLogin(){
     setTimeout(()=>err.style.display='none',3000);
   }
 }
+// ── 예전 방식(브라우저 저장) 비밀번호 → Supabase 이전 ──
+function getLegacyCreds(){
+  try{const c=JSON.parse(localStorage.getItem('ardor_admin')||'null');return c&&c.id&&c.pw?c:null;}catch(e){return null;}
+}
+async function syncLegacyPw(legacy){
+  // Supabase 비밀번호가 아직 기본값(admin1234)일 때만 예전에 바꾼 비밀번호로 교체
+  const{data:ok}=await sb.rpc('admin_change_pw',{p_id:legacy.id,p_old:'admin1234',p_new:legacy.pw});
+  if(ok===true){localStorage.removeItem('ardor_admin');toast('바꿔둔 비밀번호를 모든 기기에 적용했습니다. ✅','s');return true;}
+  // 이미 같은 비밀번호로 등록돼 있으면 정리만
+  const{data:same}=await sb.rpc('admin_login',{p_id:legacy.id,p_pw:legacy.pw});
+  if(same===true)localStorage.removeItem('ardor_admin');
+  return same===true;
+}
+
 function doAdminLogout(){localStorage.removeItem('ardor_admin_auth');window.location.reload();}
 window.addEventListener('load',()=>{
+  // 비밀번호를 바꿨던 브라우저에서 페이지만 열어도 자동으로 Supabase에 반영
+  const legacy=getLegacyCreds();
+  if(legacy)syncLegacyPw(legacy);
   if(localStorage.getItem('ardor_admin_auth')==='1'){
     document.getElementById('loginOverlay').style.display='none';
     loadAll();
@@ -652,15 +681,16 @@ function aCalMove(d){
   renderAdminCal();
 }
 
-function changePw(){
+async function changePw(){
   const cur=document.getElementById('curPw').value;
   const nw=document.getElementById('newPw').value;
   const nw2=document.getElementById('newPw2').value;
-  const c=getAdminCreds();
-  if(cur!==c.pw){toast('현재 비밀번호가 틀렸습니다.','e');return;}
+  const adminId=localStorage.getItem('ardor_admin_id')||'admin';
   if(nw.length<4){toast('새 비밀번호는 4자 이상이어야 합니다.','e');return;}
   if(nw!==nw2){toast('새 비밀번호가 일치하지 않습니다.','e');return;}
-  localStorage.setItem('ardor_admin',JSON.stringify({id:c.id,pw:nw}));
+  const{data:ok,error}=await sb.rpc('admin_change_pw',{p_id:adminId,p_old:cur,p_new:nw});
+  if(error){toast('서버 오류: '+error.message,'e');return;}
+  if(ok!==true){toast('현재 비밀번호가 틀렸습니다.','e');return;}
   ['curPw','newPw','newPw2'].forEach(i=>document.getElementById(i).value='');
   toast('비밀번호가 변경되었습니다. ✅','s');
 }
